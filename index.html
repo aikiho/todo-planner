@@ -297,6 +297,23 @@
   .tp-actions .primary{background:var(--ink);color:var(--surface);}
   .tp-actions .primary:hover{opacity:.9;}
 
+  /* ---------- Firebase auth / sync ---------- */
+  .auth-wrap{display:flex;align-items:center;gap:8px;}
+  .sync-state{font-family:var(--font-mono);font-size:10.5px;color:var(--ink-faint);white-space:nowrap;}
+  .auth-btn{font-size:12px;font-weight:700;color:var(--ink-soft);border:1px solid var(--line);background:var(--surface);height:38px;padding:0 11px;border-radius:10px;box-shadow:var(--shadow-sm);white-space:nowrap;}
+  .auth-btn:hover{background:var(--surface-3);color:var(--ink);}
+  .auth-email{font-size:11.5px;color:var(--ink-faint);max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .auth-gate{position:fixed;inset:0;z-index:1000;background:color-mix(in srgb,var(--paper) 92%,transparent);backdrop-filter:blur(8px);display:grid;place-items:center;padding:20px;}
+  .auth-gate.hidden{display:none;}
+  .auth-card{width:min(420px,100%);background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:30px;box-shadow:var(--shadow);text-align:center;}
+  .auth-card .auth-mark{display:inline-block;font-family:var(--font-mono);font-weight:700;font-size:13px;letter-spacing:.5px;color:var(--surface);background:var(--ink);padding:6px 10px;border-radius:7px;margin-bottom:16px;}
+  .auth-card h2{font-size:22px;margin:0 0 8px;}
+  .auth-card p{font-size:13.5px;color:var(--ink-soft);margin:0 0 20px;line-height:1.6;}
+  .google-login{width:100%;background:var(--ink);color:var(--surface);font-size:14px;font-weight:700;padding:11px 16px;border-radius:11px;}
+  .google-login:hover{opacity:.9;}
+  .auth-note{margin-top:13px;font-size:11px;color:var(--ink-faint);line-height:1.5;}
+  @media(max-width:700px){.auth-email{display:none}.sync-state{display:none}}
+
   @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
   @media(max-width:560px){
     .wrap{padding:16px 13px 60px;}
@@ -307,6 +324,15 @@
 </style>
 </head>
 <body>
+<div class="auth-gate" id="authGate">
+  <div class="auth-card">
+    <div class="auth-mark">TODO</div>
+    <h2>Todo Planner</h2>
+    <p>Google 계정으로 로그인하면 PC·스마트폰·노트북에서 같은 할 일 데이터를 사용할 수 있습니다.</p>
+    <button class="google-login" id="loginBtn">Google 계정으로 로그인</button>
+    <div class="auth-note">데이터는 로그인한 계정의 Firestore 영역에 저장됩니다.</div>
+  </div>
+</div>
 <div class="wrap">
 
   <header>
@@ -337,6 +363,11 @@
       </div>
     </div>
     <button class="theme-btn" id="themeBtn" aria-label="테마 전환">◐</button>
+    <div class="auth-wrap">
+      <span class="sync-state" id="syncState">로그인 확인 중…</span>
+      <span class="auth-email" id="authEmail"></span>
+      <button class="auth-btn" id="headerAuthBtn">로그인</button>
+    </div>
   </header>
 
   <div class="grid">
@@ -412,7 +443,7 @@
   </div>
 
   <footer>
-    데이터는 이 브라우저에 자동 저장됩니다
+    데이터는 Firebase에 자동 동기화됩니다
     <span class="dot">·</span> 날짜별 할 일 · 완료 보관 · 백로그
   </footer>
 </div>
@@ -429,33 +460,82 @@
   </div>
 </div>
 
-<script>
+<script type="module">
 "use strict";
 
-/* ---------- Storage: window.storage(artifact) 우선, 없으면 localStorage ---------- */
+/* ---------- Firebase SDK ---------- */
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js";
+import {
+  getAuth, GoogleAuthProvider, signInWithPopup, signOut as firebaseSignOut, onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js";
+import {
+  getFirestore, doc, getDoc, setDoc, collection, getDocs, onSnapshot, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/12.17.1/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyB1l8qupMeAU6dVZcYKJvTcVJ2XC_Z7cI4",
+  authDomain: "todo-planner-bd552.firebaseapp.com",
+  projectId: "todo-planner-bd552",
+  storageBucket: "todo-planner-bd552.firebasestorage.app",
+  messagingSenderId: "507211080256",
+  appId: "1:507211080256:web:d52db25c8192570be8f5a5"
+};
+
+const firebaseApp = initializeApp(firebaseConfig);
+const auth = getAuth(firebaseApp);
+const db = getFirestore(firebaseApp);
+const googleProvider = new GoogleAuthProvider();
+let currentUser = null;
+let unsubDay = null, unsubBacklog = null, unsubSettings = null;
+
+function setSyncState(msg){
+  const el = document.getElementById('syncState');
+  if(el) el.textContent = msg;
+}
+function cloudDoc(key){
+  if(!currentUser) throw new Error('로그인이 필요합니다.');
+  return doc(db, 'users', currentUser.uid, 'store', encodeURIComponent(key));
+}
+function parseCloudValue(snap){
+  if(!snap.exists()) return null;
+  const raw = snap.data()?.value;
+  if(typeof raw !== 'string') return null;
+  try{ return JSON.parse(raw); }catch(e){ return null; }
+}
+
+/* ---------- Storage: Firestore ---------- */
 const store = {
   async get(key){
-    if (window.storage){
-      try{ const r = await window.storage.get(key); return r ? JSON.parse(r.value) : null; }
-      catch(e){ return null; }
-    }
-    try{ const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; }
-    catch(e){ return null; }
+    if(!currentUser) return null;
+    const snap = await getDoc(cloudDoc(key));
+    return parseCloudValue(snap);
   },
   async set(key,val){
-    const s = JSON.stringify(val);
-    if (window.storage){
-      try{ await window.storage.set(key,s); return; }catch(e){}
-    }
-    try{ localStorage.setItem(key,s); }catch(e){}
+    if(!currentUser) throw new Error('로그인이 필요합니다.');
+    setSyncState('저장 중…');
+    await setDoc(cloudDoc(key), {
+      key,
+      value: JSON.stringify(val),
+      updatedAt: serverTimestamp()
+    });
+    setSyncState('동기화됨');
   },
   async list(prefix){
-    if (window.storage){
-      try{ const r = await window.storage.list(prefix, false); return (r && r.keys) ? r.keys : []; }
-      catch(e){ return []; }
-    }
-    try{ return Object.keys(localStorage).filter(k=>k.startsWith(prefix)); }
-    catch(e){ return []; }
+    if(!currentUser) return [];
+    const snap = await getDocs(collection(db, 'users', currentUser.uid, 'store'));
+    const keys = [];
+    snap.forEach(d=>{
+      const k = d.data()?.key;
+      if(typeof k === 'string' && k.startsWith(prefix)) keys.push(k);
+    });
+    return keys;
+  },
+  subscribe(key, cb){
+    if(!currentUser) return ()=>{};
+    return onSnapshot(cloudDoc(key), snap=> cb(parseCloudValue(snap)), err=>{
+      console.error('Firestore sync error:', err);
+      setSyncState('동기화 오류');
+    });
   }
 };
 const K = {
@@ -463,6 +543,67 @@ const K = {
   backlog: 'todo:backlog',
   settings:'todo:settings'
 };
+
+/* ---------- Authentication / realtime sync ---------- */
+async function signInGoogle(){
+  try{
+    await signInWithPopup(auth, googleProvider);
+  }catch(e){
+    console.error(e);
+    if(e?.code !== 'auth/popup-closed-by-user') toast('Google 로그인에 실패했습니다.');
+  }
+}
+function stopRealtimeSync(){
+  [unsubDay, unsubBacklog, unsubSettings].forEach(fn=>{ try{ fn && fn(); }catch(e){} });
+  unsubDay = unsubBacklog = unsubSettings = null;
+}
+function subscribeCurrentDay(){
+  if(unsubDay){ unsubDay(); unsubDay = null; }
+  if(!currentUser) return;
+  unsubDay = store.subscribe(K.day(curDate), val=>{
+    tasks = Array.isArray(val) ? val : [];
+    render();
+  });
+}
+function startRealtimeSync(){
+  stopRealtimeSync();
+  subscribeCurrentDay();
+  unsubBacklog = store.subscribe(K.backlog, val=>{
+    backlog = normalizeBacklog(val);
+    renderBacklog();
+  });
+  unsubSettings = store.subscribe(K.settings, val=>{
+    if(val && typeof val === 'object') settings = {...settings, ...val};
+    document.documentElement.dataset.theme = settings.theme;
+    const dt = document.getElementById('doneToggle');
+    if(dt) dt.classList.toggle('collapsed', !settings.doneOpen);
+    document.querySelectorAll('#viewSeg button').forEach(x=>x.classList.toggle('active', x.dataset.v===(settings.view||'list')));
+    render();
+  });
+}
+function updateAuthUI(user){
+  const gate = document.getElementById('authGate');
+  const email = document.getElementById('authEmail');
+  const btn = document.getElementById('headerAuthBtn');
+  gate?.classList.toggle('hidden', !!user);
+  if(email) email.textContent = user?.email || '';
+  if(btn) btn.textContent = user ? '로그아웃' : '로그인';
+  setSyncState(user ? '동기화 준비…' : '로그인 필요');
+}
+async function loadCloudState(){
+  const s = await store.get(K.settings);
+  if(s) settings = {...settings, ...s};
+  document.documentElement.dataset.theme = settings.theme;
+  const dt = document.getElementById('doneToggle');
+  dt.classList.toggle('collapsed', !settings.doneOpen);
+  document.querySelectorAll('#viewSeg button').forEach(x=>x.classList.toggle('active', x.dataset.v===(settings.view||'list')));
+  backlog = normalizeBacklog(await store.get(K.backlog));
+  await loadDay();
+  render();
+  renderBacklog();
+  startRealtimeSync();
+  setSyncState('동기화됨');
+}
 
 /* ---------- Date helpers ---------- */
 const WEEK = ['일','월','화','수','목','금','토'];
@@ -1053,6 +1194,12 @@ async function addTask(){
 
 /* ---------- Wire up ---------- */
 function initEvents(){
+  document.getElementById('loginBtn').addEventListener('click', signInGoogle);
+  document.getElementById('headerAuthBtn').addEventListener('click', async ()=>{
+    if(currentUser) await firebaseSignOut(auth);
+    else await signInGoogle();
+  });
+
   document.getElementById('addGo').addEventListener('click', addTask);
   document.getElementById('taskIn').addEventListener('keydown', e=>{ if(e.key==='Enter') addTask(); });
 
@@ -1167,7 +1314,7 @@ function renderBlDlBtn(){
 }
 
 async function changeDate(k){
-  curDate = k; await loadDay(); render();
+  curDate = k; await loadDay(); render(); subscribeCurrentDay();
 }
 
 /* ---------- 내보내기 / 가져오기 ---------- */
@@ -1253,7 +1400,7 @@ async function importBackup(file){
   }
   const dayKeys = Object.keys(data.days);
   const ok = window.confirm(
-    `백업을 가져오면 이 기기의 할 일·백로그가 백업 내용으로 대체됩니다.\n\n` +
+    `백업을 가져오면 현재 로그인 계정의 할 일·백로그가 백업 내용으로 대체됩니다.\n\n` +
     `· 날짜 ${dayKeys.length}일치\n· 백로그 ${Array.isArray(data.backlog)?data.backlog.length:0}개\n\n계속할까요?`
   );
   if(!ok) return;
@@ -1270,23 +1417,34 @@ async function importBackup(file){
 
   await loadDay();
   render(); renderBacklog();
-  toast(`백업을 가져왔어요 (${dayKeys.length}일치 복원)`);
+  toast(`Firebase로 백업을 가져왔어요 (${dayKeys.length}일치 복원)`);
 }
 
 /* ---------- Boot ---------- */
-(async function init(){
-  const s = await store.get(K.settings);
-  if(s) settings = {...settings, ...s};
-  document.documentElement.dataset.theme = settings.theme;
-  const dt = document.getElementById('doneToggle');
-  dt.classList.toggle('collapsed', !settings.doneOpen);
-  document.querySelectorAll('#viewSeg button').forEach(x=>x.classList.toggle('active', x.dataset.v===(settings.view||'list')));
-
-  backlog = normalizeBacklog(await store.get(K.backlog));
-  await loadDay();
+(function init(){
   initEvents();
   render();
   renderBacklog();
+  updateAuthUI(null);
+
+  onAuthStateChanged(auth, async user=>{
+    stopRealtimeSync();
+    currentUser = user || null;
+    updateAuthUI(currentUser);
+    if(currentUser){
+      try{ await loadCloudState(); }
+      catch(e){
+        console.error(e);
+        setSyncState('불러오기 오류');
+        toast('Firebase 데이터를 불러오지 못했습니다.');
+      }
+    } else {
+      tasks = [];
+      backlog = [];
+      render();
+      renderBacklog();
+    }
+  });
 })();
 </script>
 </body>
