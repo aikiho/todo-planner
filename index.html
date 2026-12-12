@@ -321,6 +321,21 @@
     .addbar{flex-wrap:wrap;} .addbar input.dl-in{width:100%;order:3;}
     .datebox{min-width:104px;}
   }
+
+  /* ---------- Claude 연동 (GitHub 저장소 다리) ---------- */
+  .bridge-dlg{position:fixed;inset:0;z-index:300;background:color-mix(in srgb,var(--paper) 70%,transparent);backdrop-filter:blur(4px);display:grid;place-items:center;padding:18px;}
+  .bridge-dlg[hidden]{display:none;}
+  .bridge-card{width:min(460px,100%);background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:24px;box-shadow:var(--shadow);}
+  .bridge-card h3{margin:0 0 6px;font-size:17px;}
+  .bridge-card p.desc{margin:0 0 16px;font-size:12.5px;color:var(--ink-soft);line-height:1.6;}
+  .bridge-card label{display:block;font-size:12px;font-weight:700;color:var(--ink-soft);margin:12px 0 5px;}
+  .bridge-card input{width:100%;box-sizing:border-box;font:inherit;font-size:13px;color:var(--ink);background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;}
+  .bridge-card .hint{font-size:11px;color:var(--ink-faint);margin-top:4px;line-height:1.5;}
+  .bridge-card .status{font-size:12px;color:var(--ink-soft);background:var(--surface-2);border-radius:9px;padding:8px 10px;margin-top:14px;line-height:1.6;white-space:pre-line;}
+  .bridge-card .row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap;}
+  .bridge-card .row button{font-size:13px;font-weight:700;padding:8px 14px;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--ink-soft);}
+  .bridge-card .row button.primary{background:var(--ink);color:var(--surface);border-color:var(--ink);}
+  .bridge-card .row button.danger{margin-right:auto;}
 </style>
 </head>
 <body>
@@ -360,6 +375,9 @@
         <div class="sep"></div>
         <button data-act="backup">⭳ 백업 내보내기 (JSON)</button>
         <button data-act="restore">⭱ 백업 가져오기 (JSON)</button>
+        <div class="sep"></div>
+        <button data-act="bridge">🔗 Claude 연동 설정</button>
+        <button data-act="bridge-sync">⟳ Claude와 지금 동기화</button>
       </div>
     </div>
     <button class="theme-btn" id="themeBtn" aria-label="테마 전환">◐</button>
@@ -451,6 +469,26 @@
 <input type="date" class="hidden-date" id="hiddenDate">
 <input type="file" id="importFile" accept="application/json,.json" style="display:none">
 
+<div class="bridge-dlg" id="bridgeDlg" hidden>
+  <div class="bridge-card" role="dialog" aria-labelledby="bridgeTitle">
+    <h3 id="bridgeTitle">Claude 연동</h3>
+    <p class="desc">GitHub 저장소 하나를 다리로 씁니다. 플래너는 할 일 목록을 <b>snapshot.json</b>으로 저장하고, Claude가 <b>inbox.json</b>에 적은 항목을 가져옵니다. 접근 키는 이 브라우저에만 저장되고 Firebase에는 올라가지 않습니다.</p>
+    <label for="brRepo">데이터 저장소 (소유자/이름)</label>
+    <input id="brRepo" placeholder="aikiho/todo-planner-data" autocomplete="off" spellcheck="false">
+    <div class="hint">할 일 내용이 들어가므로 비공개(private) 저장소를 쓰세요.</div>
+    <label for="brBranch">브랜치</label>
+    <input id="brBranch" placeholder="main" autocomplete="off" spellcheck="false">
+    <label for="brToken">GitHub 접근 키 (fine-grained token)</label>
+    <input id="brToken" type="password" placeholder="github_pat_…" autocomplete="off" spellcheck="false">
+    <div class="hint">위 저장소 하나에만 Contents: Read and write 권한을 준 키를 넣으세요. 비워 두면 저장된 키를 그대로 씁니다.</div>
+    <div class="status" id="brStatus">연동 안 됨</div>
+    <div class="row">
+      <button id="brOff" class="danger">연동 끄기</button>
+      <button id="brCancel">닫기</button>
+      <button id="brSave" class="primary">저장하고 동기화</button>
+    </div>
+  </div>
+</div>
 <div class="time-pop" id="timePop" hidden>
   <div class="tp-row"><label>시작</label><input type="time" id="tpStart" step="300"></div>
   <div class="tp-row"><label>종료</label><input type="time" id="tpEnd" step="300"></div>
@@ -519,6 +557,7 @@ const store = {
       updatedAt: serverTimestamp()
     });
     setSyncState('동기화됨');
+    if(key !== K.bridge) bridgeNoteChange();
   },
   async list(prefix){
     if(!currentUser) return [];
@@ -541,7 +580,8 @@ const store = {
 const K = {
   day:  d => `todo:day:${d}`,
   backlog: 'todo:backlog',
-  settings:'todo:settings'
+  settings:'todo:settings',
+  bridge:  'todo:bridge'     // Claude 연동: 가져온 inbox 항목 id 기록 (새 문서, 기존 데이터와 별개)
 };
 
 /* ---------- Authentication / realtime sync ---------- */
@@ -603,6 +643,7 @@ async function loadCloudState(){
   renderBacklog();
   startRealtimeSync();
   setSyncState('동기화됨');
+  bridgeStart();
 }
 
 /* ---------- Date helpers ---------- */
@@ -1223,7 +1264,10 @@ function initEvents(){
     if(b.dataset.act==='csv') exportCSV();
     else if(b.dataset.act==='backup') exportBackup();
     else if(b.dataset.act==='restore') triggerImport();
+    else if(b.dataset.act==='bridge') openBridgeDialog();
+    else if(b.dataset.act==='bridge-sync') bridgeSyncNow(true);
   });
+  initBridgeDialog();
   document.getElementById('importFile').addEventListener('change', function(){
     if(this.files && this.files[0]) importBackup(this.files[0]);
   });
@@ -1420,6 +1464,279 @@ async function importBackup(file){
   toast(`Firebase로 백업을 가져왔어요 (${dayKeys.length}일치 복원)`);
 }
 
+/* ---------- Claude 연동: GitHub 저장소를 다리로 사용 ----------
+ * 플래너 → Claude : {dir}/snapshot.json   (할 일 목록 스냅숏, 데이터가 바뀌면 자동 저장)
+ * Claude → 플래너 : {dir}/inbox.json      (Claude가 적은 새 항목, 플래너가 열릴 때 가져옴)
+ * 가져온 기록      : {dir}/imported.json   (플래너가 가져간 항목 id, Claude가 inbox를 정리할 때 참고)
+ * 기존 Firestore 데이터는 바꾸지 않고, 가져온 항목을 날짜 목록·백로그에 '추가'만 합니다.
+ * 접근 키(GitHub token)는 이 브라우저의 localStorage에만 저장됩니다.
+ */
+const BRIDGE_LS = 'todoPlanner.claudeBridge';
+const BRIDGE_DIR = 'planner';
+const SNAPSHOT_PAST_DAYS = 14;          // 오늘 기준 과거 며칠치 전체를 스냅숏에 포함
+const SNAPSHOT_DEBOUNCE_MS = 20000;     // 변경 후 이 시간 동안 조용하면 스냅숏 저장
+const INBOX_POLL_MS = 5 * 60 * 1000;    // 플래너가 열려 있는 동안 inbox 확인 주기
+const INBOX_MAX_ITEMS = 50;
+const IMPORTED_KEEP = 500;
+
+let bridgeSnapTimer = null, bridgePollTimer = null, bridgeBusy = false, bridgeLastMsg = '';
+
+function bridgeCfg(){
+  try{
+    const c = JSON.parse(localStorage.getItem(BRIDGE_LS) || 'null');
+    if(c && typeof c.repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(c.repo) && c.token) return c;
+  }catch(e){}
+  return null;
+}
+function bridgeSaveCfg(c){ localStorage.setItem(BRIDGE_LS, JSON.stringify(c)); }
+
+function b64encodeUtf8(str){
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for(let i=0;i<bytes.length;i+=0x8000) bin += String.fromCharCode(...bytes.subarray(i, i+0x8000));
+  return btoa(bin);
+}
+function b64decodeUtf8(b64){
+  const bin = atob(String(b64).replace(/\s/g,''));
+  const bytes = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+async function ghFetch(cfg, path, opts={}){
+  const url = `https://api.github.com/repos/${cfg.repo}/contents/${path}` +
+              (opts.method ? '' : `?ref=${encodeURIComponent(cfg.branch||'main')}`);
+  const res = await fetch(url, {
+    method: opts.method || 'GET',
+    cache: 'no-store',
+    headers: {
+      'Accept': 'application/vnd.github+json',
+      'Authorization': `Bearer ${cfg.token}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(opts.body ? {'Content-Type':'application/json'} : {})
+    },
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  });
+  return res;
+}
+/* 파일 읽기: {sha, json} 또는 파일이 없으면 {sha:null, json:null} */
+async function ghReadJson(cfg, name){
+  const res = await ghFetch(cfg, `${BRIDGE_DIR}/${name}`);
+  if(res.status === 404) return { sha:null, json:null };
+  if(!res.ok) throw new Error(`GitHub 읽기 실패 (${res.status})`);
+  const meta = await res.json();
+  let json = null;
+  try{ json = JSON.parse(b64decodeUtf8(meta.content || '')); }catch(e){ json = null; }
+  return { sha: meta.sha, json };
+}
+/* 파일 쓰기 (sha 충돌이면 한 번 다시 읽고 재시도) */
+async function ghWriteJson(cfg, name, obj, message){
+  const content = b64encodeUtf8(JSON.stringify(obj, null, 2) + '\n');
+  for(let attempt=0; attempt<2; attempt++){
+    const { sha } = await ghReadJson(cfg, name);
+    const res = await ghFetch(cfg, `${BRIDGE_DIR}/${name}`, {
+      method:'PUT',
+      body:{ message, content, branch: cfg.branch||'main', ...(sha ? {sha} : {}) }
+    });
+    if(res.ok) return true;
+    if(res.status !== 409 && res.status !== 422) throw new Error(`GitHub 쓰기 실패 (${res.status})`);
+  }
+  throw new Error('GitHub 쓰기 충돌');
+}
+
+/* ----- 스냅숏 (플래너 → Claude) -----
+ * GitHub Actions 스크립트(bridge/data-repo-template/scripts/export-snapshot.mjs)와 같은 형식 */
+function pickTask(t){
+  return {
+    id: t.id, text: t.text, priority: t.priority || 'mid', status: t.status || 'todo',
+    deadline: t.deadline || null, time: t.time || null, end: t.end || null,
+    ...(t.doneAt ? { doneAt: t.doneAt } : {})
+  };
+}
+function buildSnapshot(allDays, backlogList, today){
+  const from = addDays(today, -SNAPSHOT_PAST_DAYS);
+  const days = {}, carryover = [];
+  Object.keys(allDays).sort().forEach(dk=>{
+    const list = Array.isArray(allDays[dk]) ? allDays[dk] : [];
+    if(dk >= from){ if(list.length) days[dk] = list.map(pickTask); }
+    else list.filter(t=> t.status !== 'done').forEach(t=> carryover.push({ date: dk, ...pickTask(t) }));
+  });
+  return {
+    app: 'todo-planner', kind: 'snapshot', version: 1,
+    today, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+    window: { from, note: `${from} 이후 날짜는 전체, 그 이전은 완료되지 않은 항목만 carryover에 포함` },
+    days, carryover,
+    backlog: (backlogList||[]).map(b=> ({ id:b.id, text:b.text, priority:b.priority||'mid', deadline:b.deadline||null }))
+  };
+}
+async function bridgeWriteSnapshot(cfg, force){
+  const snap = buildSnapshot(await collectDays(), backlog, todayKey());
+  const body = JSON.stringify(snap);
+  const hashKey = `${BRIDGE_LS}.lastSnap.${cfg.repo}`;
+  if(!force && localStorage.getItem(hashKey) === body) return false;   // 바뀐 것 없음
+  await ghWriteJson(cfg, 'snapshot.json',
+    { ...snap, generatedAt: new Date().toISOString(), generatedBy: 'planner' },
+    `planner: snapshot ${todayKey()}`);
+  localStorage.setItem(hashKey, body);
+  return true;
+}
+
+/* ----- inbox (Claude → 플래너) ----- */
+const RE_DATE = /^\d{4}-\d{2}-\d{2}$/, RE_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+function cleanInboxItem(it){
+  if(!it || typeof it !== 'object') return null;
+  const id = String(it.id || '').replace(/[^\w.:-]/g,'').slice(0,80);
+  const text = typeof it.text === 'string' ? it.text.trim().slice(0,500) : '';
+  if(!id || !text) return null;
+  const priority = ['high','mid','low'].includes(it.priority) ? it.priority : 'mid';
+  const deadline = RE_DATE.test(it.deadline||'') ? it.deadline : null;
+  let to = ['backlog','today','date'].includes(it.to) ? it.to : (RE_DATE.test(it.date||'') ? 'date' : 'backlog');
+  if(to === 'date' && !RE_DATE.test(it.date||'')) to = 'backlog';
+  const time = RE_TIME.test(it.time||'') ? it.time : null;
+  const end = time && RE_TIME.test(it.end||'') && it.end > time ? it.end : null;
+  return { id, text, priority, deadline, to, date: to==='date' ? it.date : null, time, end };
+}
+async function bridgeImportInbox(cfg){
+  const { json } = await ghReadJson(cfg, 'inbox.json');
+  const items = (json && Array.isArray(json.items) ? json.items : []).map(cleanInboxItem).filter(Boolean);
+  if(!items.length) return 0;
+
+  const rec = (await store.get(K.bridge)) || {};
+  const imported = (rec.imported && typeof rec.imported === 'object') ? rec.imported : {};
+  const fresh = items.filter(it=> !imported[it.id]).slice(0, INBOX_MAX_ITEMS);
+  if(!fresh.length) return 0;
+
+  const log = [];
+  for(const it of fresh){
+    const tid = 'cl_' + it.id;
+    if(it.to === 'backlog'){
+      const cur = normalizeBacklog(await store.get(K.backlog));
+      if(!cur.some(b=> b.id === tid)){
+        cur.unshift({ id: tid, text: it.text, priority: it.priority, deadline: it.deadline });
+        await store.set(K.backlog, cur);
+        backlog = cur;
+      }
+      log.push({ id: it.id, at: new Date().toISOString(), to: 'backlog' });
+    }else{
+      const dk = it.to === 'today' ? todayKey() : it.date;
+      const dest = (await store.get(K.day(dk))) || [];
+      if(!dest.some(t=> t.id === tid)){
+        dest.push({ id: tid, text: it.text, priority: it.priority, deadline: it.deadline,
+                    time: it.time, end: it.end, status: 'todo' });
+        await store.set(K.day(dk), dest);
+        if(dk === curDate) tasks = dest;
+      }
+      log.push({ id: it.id, at: new Date().toISOString(), to: 'day', date: dk });
+    }
+    imported[it.id] = new Date().toISOString();
+  }
+  // 오래된 기록은 정리 (최근 IMPORTED_KEEP개만 유지)
+  const keep = Object.entries(imported).sort((a,b)=> a[1] < b[1] ? 1 : -1).slice(0, IMPORTED_KEEP);
+  await store.set(K.bridge, { imported: Object.fromEntries(keep) });
+
+  // 가져간 기록을 저장소에도 남김
+  try{
+    const prev = (await ghReadJson(cfg, 'imported.json')).json;
+    const prevList = prev && Array.isArray(prev.items) ? prev.items : [];
+    const merged = [...log, ...prevList].slice(0, IMPORTED_KEEP);
+    await ghWriteJson(cfg, 'imported.json',
+      { app:'todo-planner', kind:'imported', version:1, updatedAt:new Date().toISOString(), items: merged },
+      `planner: imported ${log.length} item(s)`);
+  }catch(e){ console.warn('imported.json 기록 실패', e); }
+
+  render(); renderBacklog();
+  return fresh.length;
+}
+
+/* ----- 실행 흐름 ----- */
+function bridgeSetMsg(msg){
+  bridgeLastMsg = `${msg} (${nowStamp()})`;
+  const el = document.getElementById('brStatus');
+  if(el && !document.getElementById('bridgeDlg').hidden) el.textContent = bridgeStatusText();
+}
+function bridgeStatusText(){
+  const c = bridgeCfg();
+  if(!c) return '연동 안 됨';
+  return `연결: ${c.repo} (${c.branch||'main'})\n${bridgeLastMsg || '아직 동기화 전'}`;
+}
+async function bridgeSyncNow(manual){
+  const cfg = bridgeCfg();
+  if(!cfg){ if(manual) openBridgeDialog(); return; }
+  if(!currentUser || bridgeBusy) return;
+  bridgeBusy = true;
+  try{
+    const n = await bridgeImportInbox(cfg);
+    const wrote = await bridgeWriteSnapshot(cfg, manual || n > 0);
+    bridgeSetMsg(n ? `Claude 항목 ${n}개를 가져왔어요` : (wrote ? '스냅숏을 저장했어요' : '바뀐 것 없음'));
+    if(n) toast(`Claude가 적은 할 일 ${n}개를 가져왔어요`);
+    else if(manual) toast('Claude와 동기화했어요');
+  }catch(e){
+    console.error('Claude 연동 오류', e);
+    bridgeSetMsg(`오류: ${e.message}`);
+    if(manual) toast(`Claude 연동 오류: ${e.message}`);
+  }finally{ bridgeBusy = false; }
+}
+function bridgeNoteChange(){
+  if(!bridgeCfg() || !currentUser) return;
+  clearTimeout(bridgeSnapTimer);
+  bridgeSnapTimer = setTimeout(async ()=>{
+    const cfg = bridgeCfg(); if(!cfg || !currentUser || bridgeBusy) return;
+    try{ if(await bridgeWriteSnapshot(cfg, false)) bridgeSetMsg('스냅숏을 저장했어요'); }
+    catch(e){ console.error(e); bridgeSetMsg(`오류: ${e.message}`); }
+  }, SNAPSHOT_DEBOUNCE_MS);
+}
+function bridgeStart(){
+  bridgeStop();
+  if(!bridgeCfg()) return;
+  bridgeSyncNow(false);
+  bridgePollTimer = setInterval(()=>{ if(document.visibilityState === 'visible') bridgeSyncNow(false); }, INBOX_POLL_MS);
+}
+function bridgeStop(){
+  clearTimeout(bridgeSnapTimer); clearInterval(bridgePollTimer);
+  bridgeSnapTimer = bridgePollTimer = null;
+}
+document.addEventListener('visibilitychange', ()=>{
+  if(document.visibilityState === 'visible' && currentUser && bridgeCfg()) bridgeSyncNow(false);
+});
+
+/* ----- 설정 창 ----- */
+function openBridgeDialog(){
+  const c = bridgeCfg() || JSON.parse(localStorage.getItem(BRIDGE_LS) || 'null') || {};
+  document.getElementById('brRepo').value = c.repo || '';
+  document.getElementById('brBranch').value = c.branch || 'main';
+  document.getElementById('brToken').value = '';
+  document.getElementById('brToken').placeholder = c.token ? '저장된 키 사용 중 (바꿀 때만 입력)' : 'github_pat_…';
+  document.getElementById('brStatus').textContent = bridgeStatusText();
+  document.getElementById('bridgeDlg').hidden = false;
+}
+function initBridgeDialog(){
+  const dlg = document.getElementById('bridgeDlg');
+  const close = ()=>{ dlg.hidden = true; };
+  document.getElementById('brCancel').addEventListener('click', close);
+  dlg.addEventListener('click', e=>{ if(e.target === dlg) close(); });
+  document.getElementById('brOff').addEventListener('click', ()=>{
+    if(!confirm('이 브라우저에서 Claude 연동을 끌까요? 저장된 접근 키도 지워집니다.')) return;
+    localStorage.removeItem(BRIDGE_LS);
+    bridgeStop(); bridgeLastMsg = '';
+    document.getElementById('brStatus').textContent = bridgeStatusText();
+    toast('Claude 연동을 껐어요');
+  });
+  document.getElementById('brSave').addEventListener('click', async ()=>{
+    const old = JSON.parse(localStorage.getItem(BRIDGE_LS) || 'null') || {};
+    const repo = document.getElementById('brRepo').value.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$|\/$/g,'');
+    const branch = document.getElementById('brBranch').value.trim() || 'main';
+    const token = document.getElementById('brToken').value.trim() || old.token || '';
+    if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){ toast('저장소를 "소유자/이름" 형식으로 적어 주세요'); return; }
+    if(!token){ toast('GitHub 접근 키를 넣어 주세요'); return; }
+    bridgeSaveCfg({ repo, branch, token });
+    document.getElementById('brToken').value = '';
+    bridgeSetMsg('연결 확인 중…');
+    await bridgeSyncNow(true);
+    document.getElementById('brStatus').textContent = bridgeStatusText();
+    if(currentUser) bridgeStart();
+  });
+}
+
 /* ---------- Boot ---------- */
 (function init(){
   initEvents();
@@ -1429,6 +1746,7 @@ async function importBackup(file){
 
   onAuthStateChanged(auth, async user=>{
     stopRealtimeSync();
+    bridgeStop();
     currentUser = user || null;
     updateAuthUI(currentUser);
     if(currentUser){
