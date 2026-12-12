@@ -474,7 +474,7 @@
     <h3 id="bridgeTitle">Claude 연동</h3>
     <p class="desc">GitHub 저장소 하나를 다리로 씁니다. 플래너는 할 일 목록을 <b>snapshot.json</b>으로 저장하고, Claude가 <b>inbox.json</b>에 적은 항목을 가져옵니다. 접근 키는 이 브라우저에만 저장되고 Firebase에는 올라가지 않습니다.</p>
     <label for="brRepo">데이터 저장소 (소유자/이름)</label>
-    <input id="brRepo" placeholder="aikiho/todo-planner-data" autocomplete="off" spellcheck="false">
+    <input id="brRepo" placeholder="소유자/이름 (예: aikiho/todo-planner-data)" autocomplete="off" spellcheck="false">
     <div class="hint">할 일 내용이 들어가므로 비공개(private) 저장소를 쓰세요.</div>
     <label for="brBranch">브랜치</label>
     <input id="brBranch" placeholder="main" autocomplete="off" spellcheck="false">
@@ -1473,6 +1473,7 @@ async function importBackup(file){
  */
 const BRIDGE_LS = 'todoPlanner.claudeBridge';
 const BRIDGE_DIR = 'planner';
+const BRIDGE_DEFAULT_REPO = 'aikiho/todo-planner-data';   // 설정 창에 미리 채워 두는 기본 저장소
 const SNAPSHOT_PAST_DAYS = 14;          // 오늘 기준 과거 며칠치 전체를 스냅숏에 포함
 const SNAPSHOT_DEBOUNCE_MS = 20000;     // 변경 후 이 시간 동안 조용하면 스냅숏 저장
 const INBOX_POLL_MS = 5 * 60 * 1000;    // 플래너가 열려 있는 동안 inbox 확인 주기
@@ -1702,7 +1703,7 @@ document.addEventListener('visibilitychange', ()=>{
 /* ----- 설정 창 ----- */
 function openBridgeDialog(){
   const c = bridgeCfg() || JSON.parse(localStorage.getItem(BRIDGE_LS) || 'null') || {};
-  document.getElementById('brRepo').value = c.repo || '';
+  document.getElementById('brRepo').value = c.repo || BRIDGE_DEFAULT_REPO;
   document.getElementById('brBranch').value = c.branch || 'main';
   document.getElementById('brToken').value = '';
   document.getElementById('brToken').placeholder = c.token ? '저장된 키 사용 중 (바꿀 때만 입력)' : 'github_pat_…';
@@ -1726,8 +1727,9 @@ function initBridgeDialog(){
     const repo = document.getElementById('brRepo').value.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$|\/$/g,'');
     const branch = document.getElementById('brBranch').value.trim() || 'main';
     const token = document.getElementById('brToken').value.trim() || old.token || '';
-    if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){ toast('저장소를 "소유자/이름" 형식으로 적어 주세요'); return; }
-    if(!token){ toast('GitHub 접근 키를 넣어 주세요'); return; }
+    const st = document.getElementById('brStatus');
+    if(!/^[\w.-]+\/[\w.-]+$/.test(repo)){ st.textContent = '저장 안 됨: 데이터 저장소를 "소유자/이름" 형식으로 적어 주세요'; toast('저장소를 "소유자/이름" 형식으로 적어 주세요'); return; }
+    if(!token){ st.textContent = '저장 안 됨: GitHub 접근 키를 넣어 주세요'; toast('GitHub 접근 키를 넣어 주세요'); return; }
     bridgeSaveCfg({ repo, branch, token });
     document.getElementById('brToken').value = '';
     bridgeSetMsg('연결 확인 중…');
