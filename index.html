@@ -1478,7 +1478,7 @@ const SNAPSHOT_PAST_DAYS = 14;          // 오늘 기준 과거 며칠치 전체
 const SNAPSHOT_DEBOUNCE_MS = 20000;     // 변경 후 이 시간 동안 조용하면 스냅숏 저장
 const INBOX_POLL_MS = 5 * 60 * 1000;    // 플래너가 열려 있는 동안 inbox 확인 주기
 const INBOX_MAX_ITEMS = 50;
-const INBOX_MAX_DELETES = 10;          // 한 번에 반영하는 삭제 요청 최대 개수 (넘치면 다음 동기화 때)
+const INBOX_MAX_CHANGES = 10;          // 한 번에 반영하는 삭제·완료·이동 요청 최대 개수 (넘치면 다음 동기화 때)
 const IMPORTED_KEEP = 500;
 
 let bridgeSnapTimer = null, bridgePollTimer = null, bridgeBusy = false, bridgeLastMsg = '';
@@ -1589,11 +1589,22 @@ const cleanId = v => String(v || '').replace(/[^\w.:-]/g,'').slice(0,80);
 function cleanInboxItem(it){
   if(!it || typeof it !== 'object') return null;
   const id = cleanId(it.id);
-  if(it.op === 'delete'){
-    // 삭제: 정확한 항목 id 하나만 지정 (내용으로 찾거나 여러 개를 한꺼번에 지우지 않음)
+  if(it.op === 'delete' || it.op === 'complete' || it.op === 'move'){
+    // 삭제·완료·이동: 정확한 항목 id 하나만 지정 (내용으로 찾거나 여러 개를 한꺼번에 바꾸지 않음)
     const taskId = cleanId(it.taskId);
+    if(!id || !taskId || taskId !== String(it.taskId)) return null;
+    if(it.op === 'complete'){
+      // 완료: 특정 날짜의 할 일 하나를 '완료'로 (✓ 버튼과 같은 결과)
+      if(!RE_DATE.test(it.date||'')) return null;
+      return { op:'complete', id, taskId, target:'day', date: it.date };
+    }
+    if(it.op === 'move'){
+      // 이동: 백로그 항목 하나를 할 일로 (↗ 버튼과 같은 결과). 날짜가 없으면 오늘
+      if(it.date != null && it.date !== '' && !RE_DATE.test(it.date)) return null;
+      return { op:'move', id, taskId, target:'backlog', date: it.date || null };
+    }
     const target = it.target === 'backlog' ? 'backlog' : it.target === 'day' ? 'day' : null;
-    if(!id || !taskId || taskId !== String(it.taskId) || !target) return null;
+    if(!target) return null;
     if(target === 'day' && !RE_DATE.test(it.date||'')) return null;
     return { op:'delete', id, taskId, target, date: target === 'day' ? it.date : null };
   }
@@ -1614,9 +1625,9 @@ async function bridgeImportInbox(cfg){
 
   const rec = (await store.get(K.bridge)) || {};
   const imported = (rec.imported && typeof rec.imported === 'object') ? rec.imported : {};
-  let delCount = 0;
+  let chgCount = 0;
   const fresh = items.filter(it=> !imported[it.id])
-    .filter(it=> it.op !== 'delete' || ++delCount <= INBOX_MAX_DELETES)
+    .filter(it=> it.op === 'add' || ++chgCount <= INBOX_MAX_CHANGES)
     .slice(0, INBOX_MAX_ITEMS);
   if(!fresh.length) return 0;
 
@@ -1641,6 +1652,42 @@ async function bridgeImportInbox(cfg){
         log.push({ id: it.id, at: new Date().toISOString(), op: 'delete', target: it.target,
                    ...(it.date ? { date: it.date } : {}), taskId: it.taskId, result });
       }
+    }else if(it.op === 'complete'){
+      const key = K.day(it.date);
+      const raw = await store.get(key);
+      const list = Array.isArray(raw) ? raw : [];
+      const t = list.find(x=> x && x.id === it.taskId);
+      let result = 'not_found';
+      if(t && t.status === 'done') result = 'already_done';
+      else if(t){
+        t.status = 'done';              // cycleStatus가 '완료'에 도달할 때와 같은 값
+        t.doneAt = nowStamp();
+        await store.set(key, list);
+        if(it.date === curDate) tasks = list;
+        result = 'completed';
+      }
+      log.push({ id: it.id, at: new Date().toISOString(), op: 'complete', date: it.date,
+                 taskId: it.taskId, result, ...(t ? { text: t.text } : {}) });
+    }else if(it.op === 'move'){
+      const bl = normalizeBacklog(await store.get(K.backlog));
+      const b = bl.find(x=> x && x.id === it.taskId);
+      const dk = it.date || todayKey();
+      let result = 'not_found', newTaskId = null;
+      if(b){
+        // ↗(오늘 할 일로) 버튼과 같은 모양으로 옮김 — 우선순위·마감일 그대로
+        const dest = (await store.get(K.day(dk))) || [];
+        newTaskId = uid();
+        dest.push({ id:newTaskId, text:b.text, priority:b.priority||'mid', deadline:b.deadline||null,
+                    time:null, end:null, status:'todo' });
+        await store.set(K.day(dk), dest);
+        if(dk === curDate) tasks = dest;
+        const rest = bl.filter(x=> x.id !== b.id);
+        await store.set(K.backlog, rest);
+        backlog = rest;
+        result = 'moved';
+      }
+      log.push({ id: it.id, at: new Date().toISOString(), op: 'move', taskId: it.taskId, date: dk,
+                 result, ...(b ? { text: b.text, newTaskId } : {}) });
     }else if(it.to === 'backlog'){
       const cur = normalizeBacklog(await store.get(K.backlog));
       if(!cur.some(b=> b.id === tid)){

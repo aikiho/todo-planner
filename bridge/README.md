@@ -44,7 +44,29 @@ Firebase 비밀키는 Claude에게 주지 않습니다. 기존 Firestore 데이�
 
 - 지울 항목의 **정확한 id**(`taskId`) 하나만 지정합니다. 내용으로 찾거나 여러 개를 한꺼번에 지우지 않습니다.
 - `target`이 `day`이면 `date`가 꼭 있어야 하고, 그 날짜 목록에서만 찾습니다.
-- 한 번에 최대 10개까지 반영하고, 결과(`deleted` 또는 `not_found`)는 `imported.json`에 남습니다.
+- 결과(`deleted` 또는 `not_found`)는 `imported.json`에 남습니다.
+
+### 완료 요청 (할 일의 ✓와 같은 결과)
+
+```json
+{ "id": "done-20261212-01", "op": "complete", "date": "2026-12-12", "taskId": "mxkf1zdl2zvz" }
+```
+
+- 그 날짜 목록에서 정확한 id 하나를 찾아 `status: "done"`, `doneAt: "YYYY-MM-DD HH:MM"`으로 바꿉니다. 플래너에서 상태를 '완료'로 바꿀 때와 같은 값입니다.
+- 이미 완료된 항목은 건드리지 않고 `already_done`으로 기록합니다. 없으면 `not_found`.
+
+### 백로그 → 할 일 이동 요청 (백로그의 ↗와 같은 결과)
+
+```json
+{ "id": "move-20261212-01", "op": "move", "taskId": "cl_test-20261212-backlog" }
+{ "id": "move-20261212-02", "op": "move", "taskId": "abc123", "date": "2026-12-15" }
+```
+
+- 백로그에서 정확한 id 하나를 찾아 할 일로 옮깁니다. `date`가 없으면 오늘, 있으면 그 날짜로 옮깁니다.
+- ↗ 버튼과 똑같이 새 id를 붙이고, 우선순위와 마감일은 그대로, 상태는 `todo`로 넣은 뒤 백로그에서 뺍니다. 새 id는 `imported.json`의 `newTaskId`에 남습니다.
+- 없으면 `not_found`.
+
+삭제·완료·이동 요청은 합쳐서 한 번에 최대 10개까지 반영하고, 나머지는 다음 동기화 때 반영합니다.
 
 ## 동작 시점
 
