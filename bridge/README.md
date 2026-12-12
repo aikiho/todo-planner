@@ -35,6 +35,17 @@ Firebase 비밀키는 Claude에게 주지 않습니다. 기존 Firestore 데이�
 - `deadline`, `date`: `YYYY-MM-DD` / `time`, `end`: `HH:MM` (형식이 틀리면 무시)
 - 가져온 항목은 플래너에서 id 앞에 `cl_`이 붙습니다.
 
+### 삭제 요청
+
+```json
+{ "id": "del-20261212-01", "op": "delete", "target": "day", "date": "2026-12-12", "taskId": "cl_test-20261212-today" }
+{ "id": "del-20261212-02", "op": "delete", "target": "backlog", "taskId": "cl_test-20261212-backlog" }
+```
+
+- 지울 항목의 **정확한 id**(`taskId`) 하나만 지정합니다. 내용으로 찾거나 여러 개를 한꺼번에 지우지 않습니다.
+- `target`이 `day`이면 `date`가 꼭 있어야 하고, 그 날짜 목록에서만 찾습니다.
+- 한 번에 최대 10개까지 반영하고, 결과(`deleted` 또는 `not_found`)는 `imported.json`에 남습니다.
+
 ## 동작 시점
 
 - 플래너가 열리고 로그인되면: inbox 확인 → 새 항목 추가 → 스냅숏 저장
