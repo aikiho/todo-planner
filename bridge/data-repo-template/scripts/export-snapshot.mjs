@@ -8,7 +8,8 @@ const PAST_DAYS = 14;
 const tz = process.env.PLANNER_TZ || 'Asia/Seoul';
 const uid = process.env.PLANNER_UID;
 if (!uid || !process.env.FIREBASE_SERVICE_ACCOUNT) {
-  console.error('PLANNER_UID / FIREBASE_SERVICE_ACCOUNT secret이 필요합니다.'); process.exit(1);
+  // secret을 아직 넣지 않았으면 실패 알림이 가지 않도록 조용히 건너뜀
+  console.log('PLANNER_UID / FIREBASE_SERVICE_ACCOUNT secret이 없어 건너뜁니다.'); process.exit(0);
 }
 initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
 const db = getFirestore();
